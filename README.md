@@ -9,14 +9,16 @@
 redact করে দেখানো হয়।
 
 ## নিরাপত্তা
-- Streamlit Secrets-এ নিজের `APP_PASSWORD` বসাতেই হবে, নাহলে অ্যাপ চলবে না।
-  পাসওয়ার্ড কারো কাছে পাঠাবেন না।
+- অ্যাপটা Streamlit-এ **Private** করে Deploy করুন — শুধু মালিকের
+  অ্যাকাউন্টে খুলবে, আলাদা পাসওয়ার্ড লাগবে না।
+- চাইলে পরে Secrets-এ নিজের `APP_PASSWORD` বসিয়ে বাড়তি পাসওয়ার্ডও
+  চালু করা যায়। পাসওয়ার্ড কারো কাছে পাঠাবেন না।
 - টেস্টের সময় YouTube লাইভ Unlisted/Private রাখুন।
 
 ## Streamlit Cloud-এ Deploy
 1. share.streamlit.io → New app → এই repo, branch `main`, main file `app.py`।
-2. Advanced settings → Secrets:
-   `APP_PASSWORD = "আপনার-নিজের-পাসওয়ার্ড"`
+2. Advanced settings-এ app visibility **Private** করুন (Secrets খালি
+   রাখলেও চলবে)।
 3. Deploy।
 
 ## সীমা

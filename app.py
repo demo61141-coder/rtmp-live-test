@@ -1,7 +1,8 @@
 """ছোট RTMP লাইভ টেস্ট অ্যাপ (Streamlit + ffmpeg)।
 
 নিরাপত্তা:
-- APP_PASSWORD secret ছাড়া অ্যাপ চলবে না।
+- অ্যাপটা Streamlit-এ Private করে Deploy করতে হবে (শুধু মালিকের
+  অ্যাকাউন্টে খুলবে)। APP_PASSWORD secret বসালে বাড়তি পাসওয়ার্ডও চাইবে।
 - Stream key কোথাও সেভ হয় না, লগে দেখানো হয় না (redact করা হয়)।
 - একবারে সর্বোচ্চ ১৫ মিনিট — লুপ নেই। এটা শুধু টেস্টের জন্য।
 """
@@ -270,11 +271,7 @@ try:
 except Exception:
     app_password = os.environ.get("APP_PASSWORD", "")
 
-if not app_password:
-    st.error("আগে Streamlit-এর Secrets-এ APP_PASSWORD বসাতে হবে, নাহলে অ্যাপ চলবে না।")
-    st.stop()
-
-if not st.session_state.get("authed"):
+if app_password and not st.session_state.get("authed"):
     pw = st.text_input("অ্যাপের পাসওয়ার্ড", type="password")
     if st.button("ঢুকুন"):
         if hmac.compare_digest(pw, app_password):
