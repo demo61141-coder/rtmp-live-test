@@ -1,0 +1,5 @@
+__pycache__/
+.venv-test/
+.streamlit/secrets.toml
+*.mp4
+*.log
