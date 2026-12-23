@@ -1,8 +1,7 @@
-"""ছোট RTMP লাইভ টেস্ট অ্যাপ (Streamlit + ffmpeg)।
+"""ছোট RTMP লাইভ টেস্ট অ্যাপ (Streamlit + ffmpeg + yt-dlp)।
 
 নিরাপত্তা:
-- অ্যাপটা Streamlit-এ Private করে Deploy করতে হবে (শুধু মালিকের
-  অ্যাকাউন্টে খুলবে)। APP_PASSWORD secret বসালে বাড়তি পাসওয়ার্ডও চাইবে।
+- অ্যাপটা Streamlit-এ Private করে Deploy করতে হবে।
 - Stream key কোথাও সেভ হয় না, লগে দেখানো হয় না (redact করা হয়)।
 - ভিডিও শেষ হলে লাইভ নিজে থেকে বন্ধ হবে। লুপ নেই।
 """
@@ -12,6 +11,7 @@ import ipaddress
 import json
 import os
 import re
+import shlex
 import signal
 import socket
 import subprocess
@@ -26,7 +26,8 @@ WORKDIR = Path("/tmp/rtmp-live-test")
 WORKDIR.mkdir(parents=True, exist_ok=True)
 STATE_FILE = WORKDIR / "state.json"
 LOG_FILE = WORKDIR / "ffmpeg.log"
-MAX_BYTES = 600 * 1024 * 1024  # 600 MB
+COOKIES_FILE = WORKDIR / "yt_cookies.txt"
+MAX_BYTES = 600 * 1024 * 1024  # 600 MB (শুধু Drive ফাইলের জন্য)
 
 QUALITIES = {
     "480p (টেস্টের জন্য ভালো)": (480, "1200k"),
@@ -36,7 +37,18 @@ QUALITIES = {
 }
 
 
-# ---------- pure helpers (টেস্টযোগ্য) ----------
+# ---------- pure helpers ----------
+
+def is_youtube_url(url: str) -> bool:
+    host = (urlparse(url.strip()).hostname or "").lower()
+    return host in (
+        "youtu.be",
+        "youtube.com",
+        "www.youtube.com",
+        "m.youtube.com",
+        "music.youtube.com",
+    )
+
 
 def drive_direct_url(url: str) -> str:
     """Google Drive শেয়ার লিংককে সরাসরি ডাউনলোড লিংকে বদলায়।"""
@@ -60,8 +72,6 @@ def validate_rtmp_server(server: str) -> str:
         raise ValueError("RTMP ঠিকানা ঠিক নেই — rtmp:// দিয়ে শুরু হতে হবে।")
     if p.username or p.password:
         raise ValueError("RTMP ঠিকানায় পাসওয়ার্ড বসাবেন না।")
-    # YouTube-এর সাধারণ RTMP (1935 পোর্ট) Streamlit সার্ভার থেকে বন্ধ
-    # থাকতে পারে — তাই নিজে থেকে RTMPS (443 পোর্ট) ঠিকানায় বদলে দেওয়া হয়।
     if (p.hostname or "").endswith(".rtmp.youtube.com"):
         return "rtmps://a.rtmps.youtube.com:443/live2"
     return server
@@ -71,12 +81,6 @@ DEFAULT_SERVER = "rtmps://a.rtmps.youtube.com:443/live2"
 
 
 def parse_stream_input(text: str):
-    """একটাই paste box: পুরো RTMP URL, বা server + key, বা শুধু key — সব চলবে।
-
-    - rtmp://a.rtmp.youtube.com/live2/KEY
-    - rtmp://a.rtmp.youtube.com/live2 KEY   (space/newline দিয়ে)
-    - KEY শুধু (server নিজে বসে যাবে)
-    """
     parts = [p.strip("\"'`,;") for p in text.strip().split()]
     if not parts:
         raise ValueError("YouTube থেকে কপি করা Stream URL / key paste করুন।")
@@ -103,7 +107,6 @@ def redact(text: str, key: str = "") -> str:
 
 def build_ffmpeg_cmd(src: str, server: str, key: str, quality: str,
                      has_audio: bool) -> list:
-    """ভিডিও শেষ হওয়া পর্যন্ত চলবে। কোনো -t সীমা নেই, কোনো লুপ নেই।"""
     height, bitrate = QUALITIES[quality]
     dest = f"{server}/{key}"
     cmd = ["ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "info",
@@ -141,7 +144,6 @@ def running_pid():
     if not pid:
         return None
     try:
-        # zombie হলে মৃত ধরা হবে (Streamlit-এর child হলে waitpid দরকার)
         done, _ = os.waitpid(pid, os.WNOHANG)
         if done == pid:
             return None
@@ -160,17 +162,61 @@ def running_pid():
         return None
 
 
-def start_stream(cmd: list, source_name: str) -> int:
+def start_stream(cmd: list, source_name: str, env: dict | None = None) -> int:
     if running_pid():
         raise RuntimeError("একটা লাইভ ইতিমধ্যে চলছে — আগে Stop করুন।")
     log = open(LOG_FILE, "wb")
     proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT,
-                            start_new_session=True)
+                            env=env, start_new_session=True)
     STATE_FILE.write_text(json.dumps({
         "pid": proc.pid, "started_at": time.time(),
         "source": source_name,
     }))
     return proc.pid
+
+
+def start_youtube_stream(yt_url: str, server: str, key: str, quality: str,
+                         source_name: str, cookies_path: Path | None = None) -> int:
+    """YouTube থেকে সরাসরি পাইপ করে ffmpeg-এ পাঠিয়ে লাইভ চালায় (ডাউনলোড ছাড়াই)।"""
+    height, bitrate = QUALITIES[quality]
+    h = height or 480
+    b = bitrate or "1200k"
+
+    yt_cmd = [
+        "yt-dlp", "--no-playlist", "--force-ipv4", "--quiet",
+        "-f", f"best[height<={h}]/best",
+        "-o", "-",
+    ]
+    if cookies_path and cookies_path.exists():
+        yt_cmd += ["--cookies", str(cookies_path)]
+    else:
+        yt_cmd += ["--extractor-args", "youtube:player_client=web_safari,ios,android_vr"]
+
+    ff_cmd = [
+        "ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "info",
+        "-stats_period", "5", "-re", "-i", "pipe:0",
+    ]
+    if height == 0:
+        ff_cmd += ["-c", "copy"]
+    else:
+        ff_cmd += [
+            "-vf", f"scale=-2:'min({h},ih)',fps=30,format=yuv420p",
+            "-c:v", "libx264", "-preset", "veryfast", "-b:v", b,
+            "-maxrate", b, "-bufsize", b, "-g", "60", "-keyint_min", "60",
+            "-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-ac", "2",
+        ]
+    ff_cmd += ["-f", "flv"]
+
+    yt_str = " ".join(shlex.quote(x) for x in yt_cmd)
+    ff_str = " ".join(shlex.quote(x) for x in ff_cmd)
+    pipeline = f'{yt_str} "$YT_URL" | {ff_str} "$STREAM_DEST"'
+
+    env = os.environ.copy()
+    env["YT_URL"] = yt_url.strip()
+    env["STREAM_DEST"] = f"{server}/{key}"
+
+    return start_stream(["bash", "-o", "pipefail", "-c", pipeline],
+                        source_name, env=env)
 
 
 def stop_stream() -> bool:
@@ -211,6 +257,31 @@ def probe_has_audio(path: str) -> bool:
         return False
 
 
+def probe_youtube_title(url: str, cookies_path: Path | None = None) -> str:
+    """YouTube লিংকটি চালু আছে কি না দ্রুত যাচাই করে টাইটেল আনে।"""
+    cmd = ["yt-dlp", "--no-playlist", "--force-ipv4", "--print", "%(title)s", "--skip-download"]
+    if cookies_path and cookies_path.exists():
+        cmd += ["--cookies", str(cookies_path)]
+    else:
+        cmd += ["--extractor-args", "youtube:player_client=web_safari,ios,android_vr"]
+    cmd.append(url.strip())
+
+    try:
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    except FileNotFoundError:
+        raise ValueError("সার্ভারে yt-dlp ইনস্টল নেই — requirements.txt-এ yt-dlp যোগ করুন।")
+    except subprocess.TimeoutExpired:
+        raise ValueError("YouTube লিংক যাচাই করতে সময় বেশি লাগছে, আবার চেষ্টা করুন।")
+
+    if res.returncode != 0:
+        err = (res.stderr or res.stdout).strip().splitlines()
+        msg = err[-1] if err else "লিংক লোড করা যায়নি।"
+        raise ValueError(f"YouTube লিংক লোড হয়নি: {msg}\n(বট ব্লক হলে নিচে cookies.txt আপলোড করুন)")
+
+    title = res.stdout.strip().splitlines()[0] if res.stdout.strip() else "YouTube ভিডিও"
+    return title[:70]
+
+
 def check_public_host(url: str):
     host = urlparse(url).hostname or ""
     if host in ("localhost",):
@@ -223,8 +294,6 @@ def check_public_host(url: str):
 
 def download_url(url: str) -> Path:
     url = url.strip()
-    if "youtube.com" in url or "youtu.be" in url:
-        raise ValueError("YouTube লিংক থেকে সরাসরি হবে না — ভিডিওটা Drive-এ তুলে সেই লিংক দিন, বা আপলোড করুন।")
     url = drive_direct_url(url)
     if urlparse(url).scheme not in ("http", "https"):
         raise ValueError("শুধু http/https লিংক চলবে।")
@@ -253,8 +322,7 @@ def download_url(url: str) -> Path:
 
 st.set_page_config(page_title="RTMP লাইভ টেস্ট", page_icon="📡")
 st.title("📡 RTMP লাইভ টেস্ট")
-st.caption("ভিডিও শেষ হলে লাইভ নিজে থেকে বন্ধ হবে। লুপ নেই। "
-           "Stream key সেভ হয় না।")
+st.caption("ভিডিও শেষ হলে লাইভ নিজে থেকে বন্ধ হবে। লুপ নেই। Stream key সেভ হয় না।")
 
 try:
     app_password = st.secrets.get("APP_PASSWORD", "") or os.environ.get("APP_PASSWORD", "")
@@ -284,19 +352,45 @@ if pid:
     if col2.button("↻ অবস্থা আবার দেখুন"):
         st.rerun()
 else:
-    url = st.text_input("১) Google Drive ভিডিওর লিংক paste করুন")
-    if st.button("⬇ Load — ভিডিও নামান") and url:
+    url = st.text_input("১) Google Drive বা YouTube ভিডিওর লিংক paste করুন")
+
+    with st.expander("YouTube cookies.txt (বট ব্লক বা 403 এরর এলে)"):
+        uploaded_cookies = st.file_uploader("cookies.txt আপলোড করুন (ঐচ্ছিক)", type=["txt"])
+        if uploaded_cookies is not None:
+            COOKIES_FILE.write_bytes(uploaded_cookies.getvalue())
+            st.success("✅ cookies.txt লোড হয়েছে।")
+        elif COOKIES_FILE.exists():
+            st.info("আগের cookies.txt সেট করা আছে।")
+            if st.button("cookies.txt মুছুন"):
+                COOKIES_FILE.unlink(missing_ok=True)
+                st.rerun()
+
+    if st.button("⬇ Load — ভিডিও লোড করুন") and url:
         try:
-            with st.spinner("Drive থেকে নামানো হচ্ছে…"):
-                dest = download_url(url)
-            st.session_state["src"] = str(dest)
-            st.session_state["src_name"] = "Drive-এর ভিডিও"
+            if is_youtube_url(url):
+                with st.spinner("YouTube লিংক যাচাই করা হচ্ছে…"):
+                    title = probe_youtube_title(
+                        url, cookies_path=COOKIES_FILE if COOKIES_FILE.exists() else None
+                    )
+                st.session_state["src_type"] = "youtube"
+                st.session_state["src"] = url.strip()
+                st.session_state["src_name"] = f"YouTube: {title}"
+            else:
+                with st.spinner("Drive থেকে নামানো হচ্ছে…"):
+                    dest = download_url(url)
+                st.session_state["src_type"] = "file"
+                st.session_state["src"] = str(dest)
+                st.session_state["src_name"] = "Drive-এর ভিডিও"
         except Exception as e:
             st.error(str(e))
 
+    src_type = st.session_state.get("src_type")
     source_path = st.session_state.get("src")
     source_name = st.session_state.get("src_name", "")
-    if source_path and Path(source_path).exists():
+
+    if src_type == "youtube" and source_path:
+        st.info(f"✅ সরাসরি লাইভের জন্য তৈরি: {source_name}")
+    elif src_type == "file" and source_path and Path(source_path).exists():
         size_mb = Path(source_path).stat().st_size / 1024 / 1024
         st.info(f"✅ ভিডিও তৈরি: {source_name} ({size_mb:.1f} MB)")
 
@@ -305,19 +399,26 @@ else:
         type="password",
         help="Studio থেকে Stream URL কপি করে paste করুন, তারপর space দিয়ে "
              "stream key-টাও paste করুন। শুধু key paste করলেও চলবে।")
+    stream_quality = st.selectbox("৩) স্ট্রিম কোয়ালিটি", list(QUALITIES.keys()), index=0)
     st.caption("YouTube Studio-তে লাইভটা Unlisted বা Private রাখুন। "
                "সংযোগ RTMPS (443 পোর্ট) দিয়ে হবে।")
 
     if st.button("▶ Start Live", type="primary"):
         try:
-            if not source_path or not Path(source_path).exists():
-                raise ValueError("আগে Drive লিংক দিয়ে Load চাপুন।")
             srv, key = parse_stream_input(stream_paste)
-            has_audio = probe_has_audio(source_path)
-            cmd = build_ffmpeg_cmd(source_path, srv, key,
-                                   "480p (টেস্টের জন্য ভালো)", has_audio)
-            start_stream(cmd, source_name or "ভিডিও")
-            time.sleep(3)
+            if src_type == "youtube" and source_path:
+                start_youtube_stream(
+                    source_path, srv, key, stream_quality, source_name,
+                    cookies_path=COOKIES_FILE if COOKIES_FILE.exists() else None,
+                )
+            elif src_type == "file" and source_path and Path(source_path).exists():
+                has_audio = probe_has_audio(source_path)
+                cmd = build_ffmpeg_cmd(source_path, srv, key, stream_quality, has_audio)
+                start_stream(cmd, source_name or "ভিডিও")
+            else:
+                raise ValueError("আগে Drive বা YouTube লিংক দিয়ে Load চাপুন।")
+
+            time.sleep(4)
             if running_pid():
                 st.rerun()
             else:
