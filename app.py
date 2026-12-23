@@ -79,7 +79,7 @@ def parse_stream_input(text: str):
     - rtmp://a.rtmp.youtube.com/live2 KEY   (space/newline দিয়ে)
     - KEY শুধু (server নিজে বসে যাবে)
     """
-    parts = text.strip().split()
+    parts = [p.strip("\"'`,;") for p in text.strip().split()]
     if not parts:
         raise ValueError("YouTube থেকে কপি করা Stream URL / key paste করুন।")
     first = parts[0].rstrip("/")
@@ -339,6 +339,11 @@ else:
                 st.rerun()
             else:
                 st.error("লাইভ শুরু হয়েই থেমে গেছে — নিচের লগ দেখুন।")
+                if not re.fullmatch(r"[a-z0-9]{4}(-[a-z0-9]{4}){4}", key):
+                    st.warning(
+                        f"key-টা YouTube-এর সাধারণ আকারের (xxxx-xxxx-xxxx-xxxx-xxxx) "
+                        f"মনে হচ্ছে না — দৈর্ঘ্য {len(key)} অক্ষর। Studio-র ওই একই "
+                        "লাইভ থেকে key আবার কপি করে শুধু key-টা paste করে দেখুন।")
         except Exception as e:
             st.error(str(e))
 
