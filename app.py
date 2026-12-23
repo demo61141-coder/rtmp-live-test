@@ -7,6 +7,7 @@
 """
 
 import hmac
+import io
 import ipaddress
 import json
 import os
@@ -14,8 +15,10 @@ import re
 import shlex
 import signal
 import socket
+import stat
 import subprocess
 import time
+import zipfile
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -27,6 +30,7 @@ WORKDIR.mkdir(parents=True, exist_ok=True)
 STATE_FILE = WORKDIR / "state.json"
 LOG_FILE = WORKDIR / "ffmpeg.log"
 COOKIES_FILE = WORKDIR / "yt_cookies.txt"
+DENO_BIN = WORKDIR / "deno"
 MAX_BYTES = 600 * 1024 * 1024  # 600 MB (শুধু Drive ফাইলের জন্য)
 
 QUALITIES = {
@@ -38,6 +42,19 @@ QUALITIES = {
 
 
 # ---------- pure helpers ----------
+
+def ensure_deno() -> Path:
+    """yt-dlp-এর YouTube JS challenge সলভ করার জন্য Deno বাইনারি নিশ্চিত করে।"""
+    if DENO_BIN.exists():
+        return DENO_BIN
+    url = "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-unknown-linux-gnu.zip"
+    r = requests.get(url, timeout=120)
+    r.raise_for_status()
+    with zipfile.ZipFile(io.BytesIO(r.content)) as zf:
+        zf.extract("deno", WORKDIR)
+    DENO_BIN.chmod(DENO_BIN.stat().st_mode | stat.S_IEXEC)
+    return DENO_BIN
+
 
 def is_youtube_url(url: str) -> bool:
     host = (urlparse(url.strip()).hostname or "").lower()
@@ -150,8 +167,8 @@ def running_pid():
     except (ChildProcessError, OSError):
         pass
     try:
-        stat = Path(f"/proc/{pid}/stat").read_text()
-        if stat.rsplit(")", 1)[-1].split()[0] == "Z":
+        pstat = Path(f"/proc/{pid}/stat").read_text()
+        if pstat.rsplit(")", 1)[-1].split()[0] == "Z":
             return None
     except Exception:
         pass
@@ -178,13 +195,15 @@ def start_stream(cmd: list, source_name: str, env: dict | None = None) -> int:
 def start_youtube_stream(yt_url: str, server: str, key: str, quality: str,
                          source_name: str, cookies_path: Path | None = None) -> int:
     """YouTube থেকে সরাসরি পাইপ করে ffmpeg-এ পাঠিয়ে লাইভ চালায় (ডাউনলোড ছাড়াই)।"""
+    deno = ensure_deno()
     height, bitrate = QUALITIES[quality]
     h = height or 480
     b = bitrate or "1200k"
 
     yt_cmd = [
-        "yt-dlp", "--no-playlist", "--force-ipv4", "--quiet",
-        "--js-runtimes", "node",
+        "yt-dlp", "--no-playlist", "--force-ipv4", "--no-progress",
+        "--js-runtimes", f"deno:{deno}",
+        "--remote-components", "ejs:github",
         "-f", f"best[height<={h}]/bestvideo[height<={h}]+bestaudio/best",
         "-o", "-",
     ]
@@ -260,9 +279,11 @@ def probe_has_audio(path: str) -> bool:
 
 def probe_youtube_title(url: str, cookies_path: Path | None = None) -> str:
     """YouTube লিংকটি চালু আছে কি না দ্রুত যাচাই করে টাইটেল আনে।"""
+    deno = ensure_deno()
     cmd = [
         "yt-dlp", "--no-playlist", "--force-ipv4",
-        "--js-runtimes", "node",
+        "--js-runtimes", f"deno:{deno}",
+        "--remote-components", "ejs:github",
         "--ignore-no-formats-error",
         "--print", "%(title)s", "--skip-download",
     ]
@@ -273,9 +294,9 @@ def probe_youtube_title(url: str, cookies_path: Path | None = None) -> str:
     cmd.append(url.strip())
 
     try:
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=45)
     except FileNotFoundError:
-        raise ValueError("সার্ভারে yt-dlp ইনস্টল নেই — requirements.txt-এ yt-dlp যোগ করুন।")
+        raise ValueError("সার্ভারে yt-dlp ইনস্টল নেই — requirements.txt-এ yt-dlp[default] যোগ করুন।")
     except subprocess.TimeoutExpired:
         raise ValueError("YouTube লিংক যাচাই করতে সময় বেশি লাগছে, আবার চেষ্টা করুন।")
 
@@ -390,7 +411,7 @@ else:
     if st.button("⬇ Load — ভিডিও লোড করুন") and url:
         try:
             if is_youtube_url(url):
-                with st.spinner("YouTube লিংক যাচাই করা হচ্ছে…"):
+                with st.spinner("YouTube লিংক যাচাই করা হচ্ছে… (প্রথমবার ১০–১৫ সেকেন্ড লাগতে পারে)"):
                     title = probe_youtube_title(
                         url, cookies_path=COOKIES_FILE if COOKIES_FILE.exists() else None
                     )
@@ -440,7 +461,7 @@ else:
             else:
                 raise ValueError("আগে Drive বা YouTube লিংক দিয়ে Load চাপুন।")
 
-            time.sleep(4)
+            time.sleep(5)
             if running_pid():
                 st.rerun()
             else:
