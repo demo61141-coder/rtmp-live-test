@@ -184,13 +184,14 @@ def start_youtube_stream(yt_url: str, server: str, key: str, quality: str,
 
     yt_cmd = [
         "yt-dlp", "--no-playlist", "--force-ipv4", "--quiet",
-        "-f", f"best[protocol^=m3u8][height<={h}]/best[height<={h}]/best",
+        "--js-runtimes", "node",
+        "-f", f"best[height<={h}]/bestvideo[height<={h}]+bestaudio/best",
         "-o", "-",
     ]
     if cookies_path and cookies_path.exists():
         yt_cmd += ["--cookies", str(cookies_path)]
     else:
-        yt_cmd += ["--extractor-args", "youtube:player_client=web_safari,tv_embedded"]
+        yt_cmd += ["--extractor-args", "youtube:player_client=web_safari,ios"]
 
     ff_cmd = [
         "ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "info",
@@ -259,11 +260,16 @@ def probe_has_audio(path: str) -> bool:
 
 def probe_youtube_title(url: str, cookies_path: Path | None = None) -> str:
     """YouTube লিংকটি চালু আছে কি না দ্রুত যাচাই করে টাইটেল আনে।"""
-    cmd = ["yt-dlp", "--no-playlist", "--force-ipv4", "--print", "%(title)s", "--skip-download"]
+    cmd = [
+        "yt-dlp", "--no-playlist", "--force-ipv4",
+        "--js-runtimes", "node",
+        "--ignore-no-formats-error",
+        "--print", "%(title)s", "--skip-download",
+    ]
     if cookies_path and cookies_path.exists():
         cmd += ["--cookies", str(cookies_path)]
     else:
-        cmd += ["--extractor-args", "youtube:player_client=web_safari,tv_embedded"]
+        cmd += ["--extractor-args", "youtube:player_client=web_safari,ios"]
     cmd.append(url.strip())
 
     try:
