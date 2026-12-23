@@ -62,10 +62,14 @@ def validate_rtmp_server(server: str) -> str:
         raise ValueError("RTMP ঠিকানা ঠিক নেই — rtmp:// দিয়ে শুরু হতে হবে।")
     if p.username or p.password:
         raise ValueError("RTMP ঠিকানায় পাসওয়ার্ড বসাবেন না।")
+    # YouTube-এর সাধারণ RTMP (1935 পোর্ট) Streamlit সার্ভার থেকে বন্ধ
+    # থাকতে পারে — তাই নিজে থেকে RTMPS (443 পোর্ট) ঠিকানায় বদলে দেওয়া হয়।
+    if (p.hostname or "").endswith(".rtmp.youtube.com"):
+        return "rtmps://a.rtmps.youtube.com:443/live2"
     return server
 
 
-DEFAULT_SERVER = "rtmp://a.rtmp.youtube.com/live2"
+DEFAULT_SERVER = "rtmps://a.rtmps.youtube.com:443/live2"
 
 
 def parse_stream_input(text: str):
@@ -318,7 +322,7 @@ else:
         help="Studio থেকে Stream URL কপি করে paste করুন, তারপর space দিয়ে "
              "stream key-টাও paste করুন। শুধু key paste করলেও চলবে।")
     st.caption("টেস্টের সময় YouTube Studio-তে লাইভটা Unlisted বা Private রাখুন। "
-               "একবারে সর্বোচ্চ ১৫ মিনিট চলবে।")
+               "একবারে সর্বোচ্চ ১৫ মিনিট চলবে। সংযোগ RTMPS (443 পোর্ট) দিয়ে হবে।")
 
     if st.button("▶ Start Live", type="primary"):
         try:
