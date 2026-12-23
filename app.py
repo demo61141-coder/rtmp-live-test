@@ -184,13 +184,13 @@ def start_youtube_stream(yt_url: str, server: str, key: str, quality: str,
 
     yt_cmd = [
         "yt-dlp", "--no-playlist", "--force-ipv4", "--quiet",
-        "-f", f"best[height<={h}]/best",
+        "-f", f"best[protocol^=m3u8][height<={h}]/best[height<={h}]/best",
         "-o", "-",
     ]
     if cookies_path and cookies_path.exists():
         yt_cmd += ["--cookies", str(cookies_path)]
     else:
-        yt_cmd += ["--extractor-args", "youtube:player_client=web_safari,ios,android_vr"]
+        yt_cmd += ["--extractor-args", "youtube:player_client=web_safari,tv_embedded"]
 
     ff_cmd = [
         "ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "info",
@@ -263,7 +263,7 @@ def probe_youtube_title(url: str, cookies_path: Path | None = None) -> str:
     if cookies_path and cookies_path.exists():
         cmd += ["--cookies", str(cookies_path)]
     else:
-        cmd += ["--extractor-args", "youtube:player_client=web_safari,ios,android_vr"]
+        cmd += ["--extractor-args", "youtube:player_client=web_safari,tv_embedded"]
     cmd.append(url.strip())
 
     try:
@@ -276,7 +276,7 @@ def probe_youtube_title(url: str, cookies_path: Path | None = None) -> str:
     if res.returncode != 0:
         err = (res.stderr or res.stdout).strip().splitlines()
         msg = err[-1] if err else "লিংক লোড করা যায়নি।"
-        raise ValueError(f"YouTube লিংক লোড হয়নি: {msg}\n(বট ব্লক হলে নিচে cookies.txt আপলোড করুন)")
+        raise ValueError(f"YouTube লিংক লোড হয়নি: {msg}\n(বট ব্লক হলে নিচে Cookies পেস্ট করুন)")
 
     title = res.stdout.strip().splitlines()[0] if res.stdout.strip() else "YouTube ভিডিও"
     return title[:70]
@@ -354,14 +354,30 @@ if pid:
 else:
     url = st.text_input("১) Google Drive বা YouTube ভিডিওর লিংক paste করুন")
 
-    with st.expander("YouTube cookies.txt (বট ব্লক বা 403 এরর এলে)"):
-        uploaded_cookies = st.file_uploader("cookies.txt আপলোড করুন (ঐচ্ছিক)", type=["txt"])
+    with st.expander("YouTube cookies (বট ব্লক বা 403 এরর এলে)"):
+        raw_cookie = st.text_area(
+            "ব্রাউজার থেকে Copy করা Cookies এখানে Paste করুন",
+            placeholder="__Secure-YNID=...; GPS=1; ...",
+            height=90,
+        )
+        if st.button("💾 Cookies সেভ করুন") and raw_cookie.strip():
+            lines = ["# Netscape HTTP Cookie File"]
+            for part in raw_cookie.strip().split(";"):
+                if "=" in part:
+                    k, v = part.strip().split("=", 1)
+                    if k:
+                        lines.append(f".youtube.com\tTRUE\t/\tTRUE\t2147483647\t{k}\t{v}")
+            COOKIES_FILE.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            st.success("✅ Cookies কনভার্ট হয়ে সেভ হয়েছে!")
+
+        uploaded_cookies = st.file_uploader("অথবা cookies.txt আপলোড করুন", type=["txt"])
         if uploaded_cookies is not None:
             COOKIES_FILE.write_bytes(uploaded_cookies.getvalue())
             st.success("✅ cookies.txt লোড হয়েছে।")
-        elif COOKIES_FILE.exists():
-            st.info("আগের cookies.txt সেট করা আছে।")
-            if st.button("cookies.txt মুছুন"):
+
+        if COOKIES_FILE.exists():
+            st.info("Cookies সেট করা আছে।")
+            if st.button("Cookies মুছুন"):
                 COOKIES_FILE.unlink(missing_ok=True)
                 st.rerun()
 
