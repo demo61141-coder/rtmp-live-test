@@ -4,10 +4,9 @@
 - অ্যাপটা Streamlit-এ Private করে Deploy করতে হবে (শুধু মালিকের
   অ্যাকাউন্টে খুলবে)। APP_PASSWORD secret বসালে বাড়তি পাসওয়ার্ডও চাইবে।
 - Stream key কোথাও সেভ হয় না, লগে দেখানো হয় না (redact করা হয়)।
-- একবারে সর্বোচ্চ ১৫ মিনিট — লুপ নেই। এটা শুধু টেস্টের জন্য।
+- ভিডিও শেষ হলে লাইভ নিজে থেকে বন্ধ হবে। লুপ নেই।
 """
 
-import hashlib
 import hmac
 import ipaddress
 import json
@@ -28,7 +27,6 @@ WORKDIR.mkdir(parents=True, exist_ok=True)
 STATE_FILE = WORKDIR / "state.json"
 LOG_FILE = WORKDIR / "ffmpeg.log"
 MAX_BYTES = 600 * 1024 * 1024  # 600 MB
-MAX_MINUTES = 15
 
 QUALITIES = {
     "480p (টেস্টের জন্য ভালো)": (480, "1200k"),
@@ -104,14 +102,15 @@ def redact(text: str, key: str = "") -> str:
 
 
 def build_ffmpeg_cmd(src: str, server: str, key: str, quality: str,
-                     minutes: int, has_audio: bool) -> list:
+                     has_audio: bool) -> list:
+    """ভিডিও শেষ হওয়া পর্যন্ত চলবে। কোনো -t সীমা নেই, কোনো লুপ নেই।"""
     height, bitrate = QUALITIES[quality]
     dest = f"{server}/{key}"
     cmd = ["ffmpeg", "-hide_banner", "-nostdin", "-loglevel", "info",
            "-stats_period", "5", "-re", "-i", src]
     if not has_audio:
         cmd += ["-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100"]
-    cmd += ["-t", str(int(minutes) * 60), "-map", "0:v:0",
+    cmd += ["-map", "0:v:0",
             "-map", "0:a:0" if has_audio else "1:a:0"]
     if height == 0 and has_audio:
         cmd += ["-c", "copy"]
@@ -123,7 +122,6 @@ def build_ffmpeg_cmd(src: str, server: str, key: str, quality: str,
             "-c:v", "libx264", "-preset", "veryfast", "-b:v", b,
             "-maxrate", b, "-bufsize", b, "-g", "60", "-keyint_min", "60",
             "-c:a", "aac", "-b:a", "128k", "-ar", "44100", "-ac", "2",
-            "-shortest",
         ]
     cmd += ["-f", "flv", dest]
     return cmd
@@ -162,7 +160,7 @@ def running_pid():
         return None
 
 
-def start_stream(cmd: list, source_name: str, minutes: int) -> int:
+def start_stream(cmd: list, source_name: str) -> int:
     if running_pid():
         raise RuntimeError("একটা লাইভ ইতিমধ্যে চলছে — আগে Stop করুন।")
     log = open(LOG_FILE, "wb")
@@ -170,7 +168,7 @@ def start_stream(cmd: list, source_name: str, minutes: int) -> int:
                             start_new_session=True)
     STATE_FILE.write_text(json.dumps({
         "pid": proc.pid, "started_at": time.time(),
-        "source": source_name, "minutes": minutes,
+        "source": source_name,
     }))
     return proc.pid
 
@@ -251,23 +249,11 @@ def download_url(url: str) -> Path:
     return dest
 
 
-def make_test_video() -> Path:
-    dest = WORKDIR / "test_video.mp4"
-    subprocess.run(
-        ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error",
-         "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30:duration=30",
-         "-f", "lavfi", "-i", "sine=frequency=440:duration=30",
-         "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
-         "-c:a", "aac", "-shortest", str(dest)],
-        check=True, timeout=120)
-    return dest
-
-
 # ---------- UI ----------
 
 st.set_page_config(page_title="RTMP লাইভ টেস্ট", page_icon="📡")
 st.title("📡 RTMP লাইভ টেস্ট")
-st.caption("ছোট টেস্টের জন্য — একবারে সর্বোচ্চ ১৫ মিনিট, লুপ নেই। "
+st.caption("ভিডিও শেষ হলে লাইভ নিজে থেকে বন্ধ হবে। লুপ নেই। "
            "Stream key সেভ হয় না।")
 
 try:
@@ -290,8 +276,7 @@ state = read_state()
 if pid:
     elapsed = int(time.time() - state.get("started_at", time.time()))
     st.success(f"🔴 লাইভ চলছে — {state.get('source', '')} · "
-               f"{elapsed // 60} মিনিট {elapsed % 60} সেকেন্ড হয়েছে · "
-               f"সর্বোচ্চ {state.get('minutes', '?')} মিনিটে নিজে থামবে।")
+               f"{elapsed // 60} মিনিট {elapsed % 60} সেকেন্ড হয়েছে।")
     col1, col2 = st.columns(2)
     if col1.button("⏹ Stop — লাইভ বন্ধ করুন", type="primary"):
         stop_stream()
@@ -299,7 +284,6 @@ if pid:
     if col2.button("↻ অবস্থা আবার দেখুন"):
         st.rerun()
 else:
-    # শুধু দুটো box: ১) Drive লিংক  ২) YouTube Stream URL/key paste
     url = st.text_input("১) Google Drive ভিডিওর লিংক paste করুন")
     if st.button("⬇ Load — ভিডিও নামান") and url:
         try:
@@ -321,8 +305,8 @@ else:
         type="password",
         help="Studio থেকে Stream URL কপি করে paste করুন, তারপর space দিয়ে "
              "stream key-টাও paste করুন। শুধু key paste করলেও চলবে।")
-    st.caption("টেস্টের সময় YouTube Studio-তে লাইভটা Unlisted বা Private রাখুন। "
-               "একবারে সর্বোচ্চ ১৫ মিনিট চলবে। সংযোগ RTMPS (443 পোর্ট) দিয়ে হবে।")
+    st.caption("YouTube Studio-তে লাইভটা Unlisted বা Private রাখুন। "
+               "সংযোগ RTMPS (443 পোর্ট) দিয়ে হবে।")
 
     if st.button("▶ Start Live", type="primary"):
         try:
@@ -331,9 +315,8 @@ else:
             srv, key = parse_stream_input(stream_paste)
             has_audio = probe_has_audio(source_path)
             cmd = build_ffmpeg_cmd(source_path, srv, key,
-                                   "480p (টেস্টের জন্য ভালো)",
-                                   MAX_MINUTES, has_audio)
-            start_stream(cmd, source_name or "ভিডিও", MAX_MINUTES)
+                                   "480p (টেস্টের জন্য ভালো)", has_audio)
+            start_stream(cmd, source_name or "ভিডিও")
             time.sleep(3)
             if running_pid():
                 st.rerun()
